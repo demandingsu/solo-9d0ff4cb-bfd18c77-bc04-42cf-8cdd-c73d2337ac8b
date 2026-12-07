@@ -10,12 +10,13 @@
 
 from __future__ import annotations
 
-import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Response, status
 
-from . import db, domain
+from . import db, domain, recon_store
+from .recon_api import alias_router as recon_alias_router
+from .recon_api import router as recon_router
 from .schemas import (
     ActivationTimeIn,
     CardAccepted,
@@ -25,9 +26,9 @@ from .schemas import (
     SettingsOut,
     ValidRangeOut,
 )
+from .state import STATE_LOCK
 
-# 发证与更正的临界区：保证“按当时状态判定”不被并发打断
-STATE_LOCK = threading.Lock()
+# 发证/更正与布点核对共用同一临界区：保证“按当时状态判定”不被并发打断
 
 
 @asynccontextmanager
@@ -37,14 +38,19 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="定向赛绕行验卡与完赛证服务",
-    version="1.0.0",
+    title="定向赛绕行验卡与布点核对服务",
+    version="1.1.0",
     lifespan=lifespan,
     description=(
         "定向赛赛务 API：录入分岔点/两条线路/绕行启用时刻；终点提交电子卡验卡发证；"
         "查询并更正启用时刻，且已发出的完赛证必须继续有效。"
+        "另含赛前布点核对：原线/绕行线各一张试走卡 + 按轮次点位的现场抄号补报，"
+        "枚举至多 9 个点位的整套布点，逐点给出设备编号支持集与“一定装错”标记。"
     ),
 )
+
+app.include_router(recon_router)
+app.include_router(recon_alias_router)
 
 
 def _settings_or_409(conn) -> dict:
@@ -87,6 +93,12 @@ def put_settings(payload: SettingsIn):
                     "message": "已发出完赛证，分岔点与线路不可整体重录；启用时刻请用 POST /api/settings/activation-time 更正",
                 },
             )
+        previous = db.get_settings(conn)
+        layout_changed = previous is not None and (
+            previous["fork_point"] != payload.fork_point
+            or previous["original_route"] != payload.original_route
+            or previous["detour_route"] != payload.detour_route
+        )
         settings = {
             "fork_point": payload.fork_point,
             "original_route": payload.original_route,
@@ -95,6 +107,14 @@ def put_settings(payload: SettingsIn):
             "updated_at": db.utc_now(),
         }
         db.save_settings(conn, settings)
+        if layout_changed:
+            # 分岔点或线路有变：停用当前布点核对轮，等重新试走后再收补报、出结论
+            suspended = recon_store.suspend_current_round(conn, "fork_or_route_changed")
+            settings["reconciliation_round_suspended"] = (
+                suspended["round_no"] if suspended is not None and suspended["status"] == "suspended" else None
+            )
+        else:
+            settings["reconciliation_round_suspended"] = None
         return settings
 
 

@@ -33,6 +33,43 @@ CREATE TABLE IF NOT EXISTS certificates (
     activation_time_used INTEGER NOT NULL, -- 发证生效时的启用时刻
     issued_at TEXT NOT NULL
 );
+-- 赛前布点核对：试走轮次（当前轮 = round_no 最大的一行）
+CREATE TABLE IF NOT EXISTS recon_rounds (
+    round_no INTEGER PRIMARY KEY AUTOINCREMENT,
+    status TEXT NOT NULL DEFAULT 'open',   -- open=受理中 / suspended=改线停用 / superseded=被新一轮取代
+    note TEXT,
+    suspended_reason TEXT,
+    layout_snapshot TEXT,                  -- 该轮受理时的布点设置 JSON（审计/历史详情）
+    last_result_json TEXT,                 -- 最近一次成功核对结论（无解时保留的“原核对”）
+    last_attempt_json TEXT,                -- 最近一次求解尝试（含无解诊断）
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+-- 当前轮每张线路各一张试走卡：(round_no, route) 唯一，重交即覆盖为最新卡
+CREATE TABLE IF NOT EXISTS trial_cards (
+    round_no INTEGER NOT NULL REFERENCES recon_rounds(round_no),
+    route TEXT NOT NULL CHECK (route IN ('original', 'detour')),
+    card_number TEXT,
+    records TEXT NOT NULL,                 -- 试走卡打卡记录规范 JSON（保持卡内顺序）
+    punch_count INTEGER NOT NULL,
+    submitted_at TEXT NOT NULL,
+    PRIMARY KEY (round_no, route)
+);
+-- 赛务按轮次/点位补报的现场抄号；提交即 adopted，若导致无解则改记 rejected（不计入核对）
+CREATE TABLE IF NOT EXISTS site_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    round_no INTEGER NOT NULL REFERENCES recon_rounds(round_no),
+    point INTEGER NOT NULL,                -- 点位号（设计点号）
+    device_number INTEGER NOT NULL,        -- 现场抄号（打卡器设备编号）
+    status TEXT NOT NULL DEFAULT 'adopted', -- adopted=已采纳计入核对 / rejected=冲突退回留痕
+    conflict_reason TEXT,
+    reporter TEXT,
+    note TEXT,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_site_reports_round ON site_reports(round_no);
+CREATE INDEX IF NOT EXISTS idx_trial_cards_round ON trial_cards(round_no);
 """
 
 

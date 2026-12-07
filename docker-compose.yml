@@ -1,0 +1,15 @@
+services:
+  race-api:
+    build: .
+    image: orienteering-race-api:latest
+    container_name: orienteering-race-api
+    ports:
+      - "8000:8000"
+    environment:
+      RACE_DB_PATH: /app/data/race.db
+    volumes:
+      - race-data:/app/data   # SQLite 设置/原卡/完赛证持久化
+    restart: unless-stopped
+
+volumes:
+  race-data:
